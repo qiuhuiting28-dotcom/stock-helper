@@ -56,5 +56,13 @@ jobs:
             echo "no change"
           else
             git commit -m "data: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            git push
+            # 有人在同時推程式碼時 push 會被拒（fetch first）→ rebase 後重試
+            for i in 1 2 3 4; do
+              if git push; then
+                break
+              fi
+              echo "push rejected, pull --rebase and retry ($i)"
+              git pull --rebase origin main || true
+              sleep 3
+            done
           fi
