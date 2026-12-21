@@ -195,6 +195,25 @@ def _f(m, k):
     try: return float(v)
     except Exception: return None
 
+def _first_book(s):
+    """'2185.0000_2190.0000_...' → 2185.0（第一個有效價）"""
+    for part in str(s or "").split("_"):
+        try:
+            v = float(part)
+            if v > 0: return v
+        except Exception:
+            pass
+    return None
+
+def _price_of(m):
+    """MIS 的 z（當盤成交價）常常是 '-'（那個 tick 沒成交）；
+    這時用最佳買賣價的中價，只有單邊就用那一邊。"""
+    z = _f(m, "z")
+    if z and z > 0: return z
+    bid = _first_book(m.get("b")); ask = _first_book(m.get("a"))
+    if bid and ask: return round((bid + ask) / 2, 2)
+    return ask or bid or None
+
 def quick_update(out_path="quotes.json", base_path="data.json"):
     """只抓即時價（價格/昨收/開高低/成交量/指數），寫成小檔 quotes.json。
     均線、區間、殖利率仍沿用 data.json 的每日完整資料。"""
@@ -206,8 +225,8 @@ def quick_update(out_path="quotes.json", base_path="data.json"):
     for s in stocks:
         m = q.get(s["code"])
         if not m: continue
-        z, y = _f(m, "z"), _f(m, "y")
-        if not z or not y: continue          # 還沒成交（z == "-"）
+        z, y = _price_of(m), _f(m, "y")
+        if not z or not y: continue          # 完全沒成交也沒買賣盤（停牌）就略過
         rec = {"price": r2(z), "prev": r2(y)}
         for k, kk in (("open", "o"), ("high", "h"), ("low", "l")):
             v = _f(m, kk)
@@ -218,7 +237,7 @@ def quick_update(out_path="quotes.json", base_path="data.json"):
     idx = None
     m = q.get("t00")
     if m:
-        z, y = _f(m, "z"), _f(m, "y")
+        z, y = _price_of(m), _f(m, "y")
         if z and y:
             idx = {"value": r2(z), "prevClose": r2(y), "chg": r2(z - y), "chgPct": r2(pct(z, y)),
                    "time": (m.get("t") or "").strip() or "—"}
