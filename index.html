@@ -5,6 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#23415e">
 <title>台股看盤小幫手</title>
+<!-- PWA：可安裝到手機桌面 -->
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="台股看盤">
+<meta name="application-name" content="台股看盤">
 <style>
   :root{
     --ink:#1a1a1a;
@@ -248,6 +257,7 @@
       <span class="badge" id="dataBadge">示範數據</span>
     </div>
     <div class="hdr-actions">
+      <button class="refreshBtn" id="installBtn" style="display:none" title="安裝到手機桌面">📲 安裝</button>
       <button class="refreshBtn" id="refreshBtn" title="馬上抓最新的即時報價">🔄 更新報價</button>
       <div class="fsbtns" id="fsbtns">
         <button data-fs="0" class="on">標準</button>
@@ -1421,6 +1431,35 @@ setInterval(()=>{ if(document.visibilityState === "visible") refreshQuotes({sile
 document.addEventListener("visibilitychange", ()=>{
   if(document.visibilityState === "visible") refreshQuotes({silent:true});
 });
+
+/* ── PWA：安裝到手機桌面 ─────────────────────────────────── */
+if("serviceWorker" in navigator){
+  window.addEventListener("load", ()=>{
+    navigator.serviceWorker.register("./sw.js", {scope:"./"}).catch(e=>console.warn("Service Worker 註冊失敗：", e));
+  });
+}
+(function initInstall(){
+  const btn = document.getElementById("installBtn");
+  if(!btn) return;
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  if(standalone) return;                                  // 已經用 App 模式開著，不用再顯示
+  let promptEvt = null;
+  window.addEventListener("beforeinstallprompt", e => {
+    e.preventDefault(); promptEvt = e; btn.style.display = "";
+  });
+  window.addEventListener("appinstalled", () => { btn.style.display = "none"; flash("已安裝到桌面"); });
+  // iPhone / iPad 的 Safari 沒有 beforeinstallprompt，直接顯示按鈕教她怎麼加
+  const iOS = /iphone|ipad|ipod/i.test(navigator.userAgent || "");
+  if(iOS) btn.style.display = "";
+  btn.addEventListener("click", async () => {
+    if(promptEvt){
+      try{ promptEvt.prompt(); await promptEvt.userChoice; }catch(e){}
+      promptEvt = null; btn.style.display = "none";
+      return;
+    }
+    alert("加到手機桌面：\n\niPhone（Safari）：點下方「分享」⬆️ →「加入主畫面」→「新增」。\n\nAndroid（Chrome）：右上 ⋮ →「安裝應用程式」或「加到主畫面」。");
+  });
+})();
 </script>
 </body>
 </html>

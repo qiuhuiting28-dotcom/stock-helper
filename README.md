@@ -11,7 +11,17 @@
 | `update.py` | 抓行情的腳本（Yahoo Finance + 證交所） |
 | `data.json` | 行情資料（由腳本產生，Actions 會自動更新） |
 | `quotes.json` | 即時報價（盤中每 5 分鐘由證交所 MIS 抓，只有價格/量與指數） |
+| `manifest.json` | PWA 設定（App 名稱、圖示、standalone 開法） |
+| `sw.js` | Service Worker（離線可看、頁面網路優先） |
+| `icon-192.png`／`icon-512.png`／`icon-maskable-512.png`／`apple-touch-icon.png` | App 圖示 |
 | `.github/workflows/update.yml` | 盤中每 5 分鐘抓即時價；09:03、13:43 完整重算 |
+
+## 安裝到手機桌面（PWA）
+
+- **Android（Chrome）**：開網站 → 右上 ⋮ →「安裝應用程式」／頁面上方會出現「📲 安裝」按鈕，按一下就好。
+- **iPhone／iPad（Safari）**：開網站 → 下方「分享」→「加入主畫面」→「新增」。（按頁面上的「📲 安裝」也會顯示提醒）
+- 安裝後是獨立視窗、沒有網址列；離線時還看得到上次的資料（Service Worker 快取），開回來會自動抓最新。
+- Chrome 要能安裝的條件都已具備：manifest（192／512 圖示、standalone）＋ Service Worker（有 fetch handler）＋ HTTPS（GitHub Pages）。
 
 ## 部署到 GitHub Pages（一次就好）
 
