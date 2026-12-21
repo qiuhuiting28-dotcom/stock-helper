@@ -1054,6 +1054,183 @@ function fmtUpdated(v){
   const m = String(v || "").match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/);
   return m ? `${+m[2]}/${+m[3]} ${m[4]}` : (v ? String(v) : "—");
 }
+function fmtDate(v){
+  const m = String(v || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${+m[2]}/${+m[3]}` : (v ? String(v) : "—");
+}
+
+/* ── 證交所官方當日收盤：瀏覽器自己抓，不靠 GitHub 排程 ─────────────
+   （2026-08 起 GitHub Actions 的 schedule 會延遲好幾小時才跑，
+     所以按「更新報價」時順便直接向證交所要當日收盤價來補上。） */
+let OFFICIAL_META = null;   // { date:"2026-12-21", n:88, index:true, legal:true }
+const TWSE_RWD = "https://www.twse.com.tw/rwd/zh";
+
+function fetchT(url){
+  const ctl = new AbortController();
+  const tm = setTimeout(()=>ctl.abort(), 10000);
+  return fetch(url, {cache:"no-store", signal:ctl.signal})
+    .then(r=>{ if(!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+    .finally(()=>clearTimeout(tm));
+}
+function isoDateOf(v){
+  const s = String(v || "").replace(/\D/g, "");
+  if(s.length === 8 && /^(19|20)/.test(s)) return s.slice(0,4) + "-" + s.slice(4,6) + "-" + s.slice(6,8);
+  if(s.length === 7){ const y = +s.slice(0,3) + 1911; return y + "-" + s.slice(3,5) + "-" + s.slice(5,7); }
+  return "";
+}
+function numOrNull(v){
+  const s = String(v == null ? "" : v).replace(/[,\s]/g, "");
+  if(!s || s === "--" || s === "---") return null;
+  const n = parseFloat(s);
+  return isFinite(n) ? n : null;
+}
+function splitCsvLine(line){
+  const out = []; let cur = "", q = false;
+  for(let i = 0; i < line.length; i++){
+    const ch = line[i];
+    if(ch === '"'){ if(q && line[i+1] === '"'){ cur += '"'; i++; } else q = !q; }
+    else if(ch === "," && !q){ out.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur);
+  return out.map(s=>s.trim());
+}
+/* 每日收盤行情（全部）→ { date, quotes:{代號:{price,prev,open,high,low,vol}} } */
+function parseTwseDay(txt){
+  const t = String(txt || "").replace(/^\uFEFF/, "").trim();
+  if(!t) return null;
+  let rows = [], date = "", hdr = [];
+  if(t[0] === "{"){
+    const j = JSON.parse(t);
+    hdr = (j.fields || []).map(s=>String(s).trim());
+    date = isoDateOf(j.date);
+    (j.data || []).forEach(r=>{ const o = {}; hdr.forEach((k,i)=>o[k] = r[i]); rows.push(o); });
+  }else{
+    const lines = t.split(/\r?\n/).filter(x=>x.trim());
+    if(!lines.length) return null;
+    hdr = splitCsvLine(lines[0]);
+    if(hdr.indexOf("證券代號") < 0) return null;
+    lines.slice(1).forEach(l=>{ const c = splitCsvLine(l); const o = {}; hdr.forEach((k,i)=>o[k] = c[i]); rows.push(o); });
+  }
+  const quotes = {};
+  rows.forEach(o=>{
+    const code = String(o["證券代號"] || "").trim();
+    if(!/^\d{4,6}$/.test(code)) return;
+    if(!date) date = isoDateOf(o["日期"]);
+    const price = numOrNull(o["收盤價"]);
+    if(price == null || price <= 0) return;
+    const rec = { price };
+    const chgRaw = String(o["漲跌價差"] == null ? "" : o["漲跌價差"]).trim();
+    if(chgRaw && !/^X/i.test(chgRaw)){
+      const chg = numOrNull(chgRaw);
+      if(chg != null) rec.prev = Math.round((price - chg) * 100) / 100;
+    }
+    const open = numOrNull(o["開盤價"]), high = numOrNull(o["最高價"]), low = numOrNull(o["最低價"]);
+    if(open > 0) rec.open = open;
+    if(high > 0) rec.high = high;
+    if(low > 0) rec.low = low;
+    const sh = numOrNull(o["成交股數"]);
+    if(sh > 0) rec.vol = Math.round(sh / 1000);
+    quotes[code] = rec;
+  });
+  if(Object.keys(quotes).length < 200 || !date) return null;   // 太少＝抓到壞資料，不用
+  return { date, quotes };
+}
+/* 加權指數收盤（MI_INDEX type=IND） */
+function parseTwseIndex(txt){
+  const j = JSON.parse(txt);
+  let out = null, date = "";
+  (j.tables || []).forEach(tb=>{
+    const f = tb.fields || [];
+    if(f.indexOf("收盤指數") < 0) return;
+    const m = String(tb.title || "").match(/(\d{2,3})年(\d{1,2})月(\d{1,2})日/);
+    if(m && !date) date = (parseInt(m[1],10) + 1911) + "-" + ("0"+m[2]).slice(-2) + "-" + ("0"+m[3]).slice(-2);
+    (tb.data || []).forEach(r=>{
+      if(String(r[0]).trim() !== "發行量加權股價指數") return;
+      const value = numOrNull(r[1]);
+      if(!(value > 0)) return;
+      const strip = String(r[2] || "").replace(/<[^>]*>/g, "").trim();
+      const abs = numOrNull(r[3]) || 0;
+      const chg = strip.indexOf("-") >= 0 ? -abs : abs;
+      let pct = numOrNull(r[4]);
+      if(pct == null) pct = value - chg ? Math.round(chg / (value - chg) * 10000) / 100 : 0;
+      out = { value, prevClose: Math.round((value - chg) * 100) / 100, chg: Math.round(chg * 100) / 100, chgPct: pct };
+    });
+  });
+  return (out && date) ? Object.assign(out, {date}) : null;
+}
+/* 三大法人買賣超（BFI82U）→ [{who, amt(億)}] */
+function parseTwseLegal(txt){
+  const j = JSON.parse(txt);
+  const date = isoDateOf(j.date);
+  const out = [];
+  ["外資", "投信", "自營商"].forEach(key=>{
+    for(const r of (j.data || [])){
+      const nm = String(r[0] || "").replace(/\s/g, "");
+      if(nm.indexOf(key) >= 0){
+        const v = numOrNull(r[3]);
+        if(v != null && !out.some(o=>o.who === key)){ out.push({who:key, amt: Math.round(v / 1e7) / 10}); break; }
+      }
+    }
+  });
+  return (out.length && date) ? { date, legal: out } : null;
+}
+async function fetchOfficial(){
+  const [dayT, idxT, legT] = await Promise.all([
+    fetchT(TWSE_RWD + "/afterTrading/STOCK_DAY_ALL?response=json").catch(()=>null),
+    fetchT(TWSE_RWD + "/afterTrading/MI_INDEX?response=json&type=IND").catch(()=>null),
+    fetchT(TWSE_RWD + "/fund/BFI82U?dayDate=&type=day").catch(()=>null)
+  ]);
+  let off = null;
+  try{ const day = dayT ? parseTwseDay(dayT) : null; if(day) off = day; }catch(e){ console.warn("證交所收盤行情解析失敗：", e); }
+  try{
+    const ix = idxT ? parseTwseIndex(idxT) : null;
+    if(ix){ if(!off) off = {date: ix.date, quotes: {}}; if(!off.date) off.date = ix.date; off.index = ix; }
+  }catch(e){ console.warn("證交所指數解析失敗：", e); }
+  try{
+    const lg = legT ? parseTwseLegal(legT) : null;
+    if(lg && off && (!off.date || lg.date >= off.date)) off.legal = lg.legal;
+  }catch(e){ console.warn("證交所法人解析失敗：", e); }
+  return off;
+}
+/* 把官方收盤價併進畫面；官方日期比 data.json 舊就不動 */
+function mergeOfficial(off){
+  if(!off || !off.date) return 0;
+  const dDate = String((DATA_META && DATA_META.updated) || "").slice(0,10);
+  if(dDate && off.date < dDate) return 0;
+  const newer = !dDate || off.date > dDate;
+  let n = 0;
+  if(off.quotes){
+    const map = {};
+    DB.forEach(s=>map[s.code] = s);
+    Object.keys(off.quotes).forEach(code=>{
+      const s = map[code], r = off.quotes[code];
+      if(!s || !(r.price > 0)) return;
+      s.price = r.price;
+      if(r.prev > 0) s.prev = r.prev;
+      ["open","high","low","vol"].forEach(k=>{ if(r[k] != null && r[k] > 0) s[k] = r[k]; });
+      if(Array.isArray(s.spark) && s.spark.length){
+        if(newer){ s.spark.push(r.price); if(s.spark.length > 5) s.spark.shift(); }
+        else s.spark[s.spark.length-1] = r.price;
+      }
+      n++;
+    });
+  }
+  if(off.index && off.index.value > 0){
+    INDEX = Object.assign({}, INDEX, {value: off.index.value, prevClose: off.index.prevClose,
+      chg: off.index.chg, chgPct: off.index.chgPct, time: "13:30 收盤"});
+    if(Array.isArray(indexSeries) && indexSeries.length){
+      const ser = indexSeries.slice();
+      const last = ser[ser.length-1];
+      if(newer && Math.abs(last - off.index.value) >= 0.05){ ser.push(off.index.value); if(ser.length > 30) ser.shift(); }
+      else ser[ser.length-1] = off.index.value;
+      indexSeries = ser;
+    }
+  }
+  if(off.legal && off.legal.length) LEGAL = off.legal;
+  OFFICIAL_META = {date: off.date, n, index: !!off.index, legal: !!(off.legal && off.legal.length)};
+  return n;
+}
 
 /* 把即時價併進 DB：只換價格與量，均線、區間、殖利率不動 */
 function mergeQuotes(q){
@@ -1094,21 +1271,30 @@ function paintMeta(merged){
   /* 兩份資料取「時間比較新的」那一份來顯示，免得即時價比每日資料舊時顯示成舊的 */
   const useQ = !!(QUOTES_META && (!DATA_META || QUOTES_META.updated >= DATA_META.updated));
   const eff = (useQ ? QUOTES_META : DATA_META) || {};
-  SHOWN_UPDATED = eff.updated || "";
+  const dDate = String((DATA_META && DATA_META.updated) || "").slice(0,10);
+  const offNewer = !!(OFFICIAL_META && OFFICIAL_META.date && OFFICIAL_META.date > dDate);
+  SHOWN_UPDATED = offNewer ? (OFFICIAL_META.date + " 13:30") : (eff.updated || "");
   const badge = document.getElementById("dataBadge");
-  if(badge) badge.textContent = (eff.session || "即時") + " " + fmtUpdated(eff.updated);
+  if(badge) badge.textContent = offNewer
+    ? ("收盤 " + fmtDate(OFFICIAL_META.date))
+    : ((eff.session || "即時") + " " + fmtUpdated(eff.updated));
   const note = document.getElementById("refreshNote");
   if(note){
     const t = fmtUpdated(eff.updated);
-    note.innerHTML = useQ
-      ? `報價時間 <b>${t}</b>（${eff.session || ""}）${merged ? `　已套用即時價 ${merged} 檔` : ""}　盤中每 5 分鐘自動更新；按右上「🔄 更新報價」可馬上抓最新一份。`
-      : `資料時間 <b>${t}</b>（${eff.session || ""}）　按右上「🔄 更新報價」抓最新一份。`;
+    if(offNewer){
+      note.innerHTML = `報價時間 <b>${fmtDate(OFFICIAL_META.date)} 收盤</b>（證交所當日收盤價${OFFICIAL_META.n ? `，已套用 ${OFFICIAL_META.n} 檔` : ""}）　均線、區間等完整資料時間 <b>${t}</b>　按右上「🔄 更新報價」可馬上重抓。`;
+    }else{
+      note.innerHTML = useQ
+        ? `報價時間 <b>${t}</b>（${eff.session || ""}）${merged ? `　已套用即時價 ${merged} 檔` : ""}　盤中每 5 分鐘自動更新；按右上「🔄 更新報價」可馬上抓最新一份。`
+        : `資料時間 <b>${t}</b>（${eff.session || ""}）　按右上「🔄 更新報價」抓最新一份。`;
+    }
   }
   const src = document.getElementById("srcLine");
-  if(src) src.innerHTML = `資料來源：證交所 MIS（即時價）＋ Yahoo Finance（日線、均線）＋ 證交所（三大法人）。最後更新：<b>${eff.updated || "—"}</b>（${eff.session || ""}）`;
+  const shownSrc = offNewer ? (OFFICIAL_META.date + " 13:30（證交所收盤）") : ((eff.updated || "—") + "（" + (eff.session || "") + "）");
+  if(src) src.innerHTML = `資料來源：證交所 MIS（即時價）＋證交所收盤行情（收盤價）＋ Yahoo Finance（日線、均線）＋ 證交所（三大法人）。最後更新：<b>${shownSrc}</b>`;
 }
 
-function applyData(d, q){
+function applyData(d, q, off){
   DATA_META = {updated:d.updated, session:d.session};
   DB = d.stocks;
   if(d.index){
@@ -1120,9 +1306,13 @@ function applyData(d, q){
   }
   LIVE_OK = true;
   if(Array.isArray(d.legal) && d.legal.length) LEGAL = d.legal;
-  const hasQ = !!(q && q.quotes && Object.keys(q.quotes).length);
+  /* 只有 quotes.json 不比 data.json 舊時才併入；舊的報價檔不能蓋掉比較新的每日資料 */
+  const hasQ = !!(q && q.quotes && Object.keys(q.quotes).length
+    && (!d.updated || !q.updated || q.updated >= d.updated));
   QUOTES_META = hasQ ? {updated:q.updated, session:q.session} : null;
   const merged = mergeQuotes(hasQ ? q : null);
+  OFFICIAL_META = null;
+  if(off) mergeOfficial(off);
   renderIdx(); renderSummary(); renderStocks(); renderRanks(); renderLegal(); renderTradeLog();
   paintMeta(merged);
 }
@@ -1173,6 +1363,7 @@ function flash(msg, bad){
 
 async function loadQuotes(){
   const bust = "?v=" + Date.now();
+  const offP = fetchOfficial().catch(()=>null);   // 證交所官方收盤（抓不到就算了）
   const [dr, qr] = await Promise.all([
     fetch("data.json" + bust, {cache:"no-store"}),
     fetch("quotes.json" + bust, {cache:"no-store"}).catch(()=>null)
@@ -1182,7 +1373,8 @@ async function loadQuotes(){
   if(!Array.isArray(d.stocks) || !d.stocks.length) throw new Error("資料是空的");
   let q = null;
   if(qr && qr.ok){ try{ q = await qr.json(); }catch(e){} }
-  return {d, q};
+  const off = await offP;
+  return {d, q, off};
 }
 
 /* 按鈕：馬上抓最新一份。silent=true 時是背景自動更新，不打擾使用者 */
@@ -1196,8 +1388,8 @@ async function refreshQuotes(opts){
   }
   const keep = captureUI();
   try{
-    const {d, q} = await loadQuotes();
-    applyData(d, q);
+    const {d, q, off} = await loadQuotes();
+    applyData(d, q, off);
     restoreUI(keep);
     if(!silent) flash("已更新，報價時間 " + fmtUpdated(SHOWN_UPDATED));
   }catch(e){
@@ -1211,8 +1403,8 @@ async function refreshQuotes(opts){
 /* 開頁先載一次 */
 (async function loadLive(){
   try{
-    const {d, q} = await loadQuotes();
-    applyData(d, q);
+    const {d, q, off} = await loadQuotes();
+    applyData(d, q, off);
   }catch(e){
     console.warn("無法載入行情，沿用示範數據：", e.message);
     const badge = document.getElementById("dataBadge");

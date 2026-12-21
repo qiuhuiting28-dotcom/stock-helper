@@ -26,11 +26,21 @@
 
 ## 自動更新時間
 
-- **盤中每 5 分鐘（09:00–13:55 台北）**：只抓即時價 → `quotes.json`（價格、開高低、成交量、加權指數）。
-- **09:03（台北）**：完整重算 `data.json`（日線、5/20/60/240 日均線、區間、殖利率、三大法人）。
-- **13:43（台北）**：收盤後完整重算 `data.json`。
-- 網頁右上「🔄 更新報價」會立刻抓最新的 `data.json` ＋ `quotes.json`；頁面開著時每 5 分鐘也會自己更新一次。
+- **盤中每 5 分鐘（09:00–13:35 台北）**：只抓即時價 → `quotes.json`（價格、開高低、成交量、加權指數）。
+- **收盤後**：完整重算 `data.json`（日線、5/20/60/240 日均線、區間、殖利率、三大法人）。
+- 網頁右上「🔄 更新報價」會立刻重抓 `data.json` ＋ `quotes.json`，**並直接向證交所要當日收盤行情**（`twse.com.tw` 開放跨網域讀取）；頁面開著時每 5 分鐘也會自己更新一次。
 - 週六日不跑；國定假日跑到的話，抓到的是最近一個交易日，數字不會亂跳。
+
+### ⚠ GitHub 排程不可靠（2026-08 起）
+
+GitHub Actions 的 `schedule` 目前會延遲好幾小時、常常整天不跑（見 github/community discussions #207346），
+所以 `update.yml` 裡的 cron 只能當備援。現在靠兩層補救：
+
+1. **網頁自己抓證交所收盤資料**：`data.json` 比證交所舊時，按「更新報價」會直接用證交所當日收盤價（上市股、加權指數、三大法人）覆蓋；`data.json` 比較新就不動。
+2. **本機排程派工**：`~/AppData/Local/hermes/scripts/stock_helper_poke.py` 在台北交易時段每 5 分鐘叫一次 `workflow_dispatch`（Hermes 內建 cron `stock-helper-poke`）。
+   Hermes 有開著、電腦沒睡才會跑；電腦關著時就只剩上面第 1 層，盤中即時價會停在上一次跑到的時候。
+
+手動補跑：`gh workflow run update.yml --repo qiuhuiting28-dotcom/stock-helper -f mode=full`（約 2.5 分鐘）。
 
 GitHub 的排程用 UTC，換算已寫在 workflow 裡；實際觸發可能延遲幾分鐘屬正常。
 

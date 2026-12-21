@@ -226,6 +226,15 @@ def quick_update(out_path="quotes.json", base_path="data.json"):
     session = "盤中" if 9*60 <= hh < 13*60+35 else ("收盤" if 13*60+35 <= hh < 15*60 else "非交易時段")
     payload = {"updated": now.strftime("%Y-%m-%d %H:%M"), "session": session,
                "index": idx, "quotes": quotes}
+    # 報價本身沒變就不重寫檔（避免盤後／休市日每 5 分鐘都產生空 commit、一直觸發 Pages 重建）
+    try:
+        old = json.load(open(out_path, encoding="utf-8"))
+        strip = lambda d: {k: v for k, v in d.items() if k != "updated"}
+        if strip(old) == strip(payload):
+            print("報價沒變，不重寫 %s（%s %s）" % (out_path, payload["updated"], session))
+            return
+    except Exception:
+        pass
     with open(out_path, "w", encoding="utf-8") as f: json.dump(payload, f, ensure_ascii=False)
     print("寫出 %s：%d 檔即時報價（%s %s）" % (out_path, n, payload["updated"], session))
 
